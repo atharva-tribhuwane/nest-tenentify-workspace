@@ -2,7 +2,13 @@
   "extends": "../../tsconfig.json",
   "compilerOptions": {
     "declaration": true,
-    "outDir": "../../dist/libs/nest-tenentify"
+    "outDir": "../../dist/libs/nest-tenentify",
+    // The published tarball contains compiled output only, so a map referencing
+    // `../../libs/nest-tenentify/src/*.ts` resolves to nothing once installed.
+    // Embedding the sources makes every map self-contained and actually usable
+    // in a consumer's debugger.
+    "inlineSources": true,
+    "sourceMap": true
   },
   "include": ["src/**/*"],
   "exclude": ["node_modules", "dist", "test", "**/*spec.ts"]
