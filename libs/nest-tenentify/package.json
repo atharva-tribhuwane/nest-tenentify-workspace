@@ -1,16 +1,46 @@
 {
   "name": "nest-tenentify",
-  "version": "0.0.1",
-  "description": "A generic multi-tenant and smart auth toolkit for NestJS.",
+  "version": "2.0.0",
+  "description": "A generic multi-tenant and smart auth toolkit for NestJS: pluggable auth strategies, RBAC, granular permissions, ABAC policies and AsyncLocalStorage-backed tenant isolation.",
   "author": "Atharva Tribhuwane",
   "license": "MIT",
+  "homepage": "https://github.com/atharva-tribhuwane/nest-tenentify-workspace#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/atharva-tribhuwane/nest-tenentify-workspace.git",
+    "directory": "libs/nest-tenentify"
+  },
+  "bugs": {
+    "url": "https://github.com/atharva-tribhuwane/nest-tenentify-workspace/issues"
+  },
+  "keywords": [
+    "nestjs",
+    "nest",
+    "multi-tenant",
+    "multitenancy",
+    "tenant",
+    "tenant-isolation",
+    "authentication",
+    "authorization",
+    "rbac",
+    "abac",
+    "permissions",
+    "policies",
+    "guard",
+    "asynclocalstorage"
+  ],
   "main": "./index.js",
   "types": "./index.d.ts",
   "exports": {
     ".": {
       "types": "./index.d.ts",
       "default": "./index.js"
-    }
+    },
+    "./package.json": "./package.json"
+  },
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20.11.0"
   },
   "files": [
     "**/*.js",
@@ -27,6 +57,7 @@
     "rxjs": "^7.0.0"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "provenance": true
   }
 }

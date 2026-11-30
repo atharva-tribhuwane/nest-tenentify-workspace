@@ -1,0 +1,37 @@
+name: Feature request
+description: Suggest a capability the library does not have
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: >
+        What are you trying to do that the library makes hard or impossible?
+        Describe the situation rather than the API you have in mind.
+    validations:
+      required: true
+
+  - type: textarea
+    id: workaround
+    attributes:
+      label: What you do today instead
+      description: Any workaround, however ugly. It tells us where the real gap is.
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      render: typescript
+
+  - type: checkboxes
+    id: security
+    attributes:
+      label: Security considerations
+      options:
+        - label: >
+            This would not make any check easier to skip, and it does not let a
+            route opt out of authorization implicitly.
+        - label: >
+            This would not require the published package to take on a runtime
+            dependency.

@@ -1,0 +1,100 @@
+name: Bug report
+description: Something behaves differently from how it is documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **If this is a security problem — a request getting through that should
+        have been denied, or one tenant seeing another's data — please do not
+        file it here.** Use the
+        [Security tab](https://github.com/atharva-tribhuwane/nest-tenentify-workspace/security/advisories)
+        so a fix can ship before the details are public. See
+        [SECURITY.md](https://github.com/atharva-tribhuwane/nest-tenentify-workspace/blob/main/SECURITY.md).
+
+  - type: input
+    id: version
+    attributes:
+      label: nest-tenentify version
+      placeholder: 2.0.0
+    validations:
+      required: true
+
+  - type: input
+    id: nest-version
+    attributes:
+      label: NestJS version
+      placeholder: 11.1.19
+    validations:
+      required: true
+
+  - type: input
+    id: node-version
+    attributes:
+      label: Node version
+      placeholder: 22.11.0
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected to happen
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: What actually happened
+      description: Include the full error and stack trace if there is one.
+    validations:
+      required: true
+
+  - type: textarea
+    id: setup
+    attributes:
+      label: Your setup
+      description: >
+        The module options and the decorators involved. This is usually enough
+        to reproduce the problem on its own.
+      render: typescript
+      placeholder: |
+        NestTenentifyModule.register({
+          strategies: [JwtStrategy],
+          isGlobalGuard: true,
+        })
+
+        @Controller('reports')
+        @RequireRoles('ADMIN')
+        export class ReportsController {
+          @Get()
+          @RequirePermissions('reports:read')
+          list() {}
+        }
+    validations:
+      required: true
+
+  - type: textarea
+    id: strategy
+    attributes:
+      label: What your strategy's authenticate() returns
+      render: typescript
+      placeholder: |
+        return {
+          id: 'user_1',
+          type: 'user',
+          tenantId: 'tenant_1',
+          roles: ['ADMIN'],
+          permissions: [],
+          attributes: {},
+        };
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: >
+        A failing test is the fastest route to a fix. The harness in
+        `libs/nest-tenentify/test/helpers.ts` usually expresses one in a few
+        lines.

@@ -1,0 +1,75 @@
+# Claude on demand: mention @claude in an issue, a pull request, or a review
+# comment and it picks up the thread.
+#
+# Requires an ANTHROPIC_API_KEY repository secret. Without it the job fails
+# fast rather than sitting in a queue.
+name: Claude
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  pull_request_review:
+    types: [submitted]
+  issues:
+    types: [opened, assigned]
+
+concurrency:
+  group: claude-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  claude:
+    name: Claude
+    # Only wake up when the trigger phrase is actually present, so an ordinary
+    # comment does not start a run.
+    if: |
+      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')) ||
+      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')) ||
+      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')) ||
+      (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Claude
+        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          prompt: |
+            You are working in nest-tenentify, a multi-tenant authentication and
+            authorization toolkit for NestJS.
+
+            Treat every change here as security-sensitive. Specifically:
+
+            - Authorization checks must fail closed. Compare against `true`
+              explicitly; never rely on a truthy value.
+            - `tenantId` is the tenant isolation boundary. Code that drops it,
+              defaults it, or makes it optional is a cross-tenant data exposure
+              bug, not a style issue.
+            - Controller-level and method-level requirements must both be
+              enforced. Do not reintroduce `getAllAndOverride` for roles,
+              permissions or policies.
+            - The published package has no runtime dependencies. Do not add one;
+              use a peerDependency if something is genuinely needed.
+            - Every behaviour change needs a test. Tests that touch the tenant
+              scope belong in the real-HTTP suite, because unit-level mocks of
+              Nest's enhancer chain have hidden propagation bugs here before.
+
+            Run `npm run lint`, `npm test` and `npm run build:nest-tenentify`
+            before you report back.
+          claude_args: |
+            --allowedTools "Read,Grep,Glob,Edit,Write,Bash(npm ci),Bash(npm test*),Bash(npm run lint*),Bash(npm run build*),Bash(npm run format*),Bash(npx tsc*),Bash(npx jest*),Bash(npx eslint*),Bash(npx prettier*),Bash(git diff*),Bash(git log*),Bash(git status*)"
