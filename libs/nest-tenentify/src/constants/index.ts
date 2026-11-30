@@ -1,2 +1,2 @@
-export const STRATEGY_REGISTRY = 'TENENTIFY_STRATEGY_REGISTRY';
-export const AUTH_OPTIONS = 'TENENTIFY_AUTH_OPTIONS';
+export * from './injection-tokens.constants';
+export * from './metadata.constants';

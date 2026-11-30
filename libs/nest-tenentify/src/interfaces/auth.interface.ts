@@ -1,50 +1,66 @@
 /**
- * The Core Identity Model
- * Using generics devs can pass their own enums or unions, 
- * to allow flexibility and IDE autocomplete support.
+ * The core identity model.
+ *
+ * Generic so that consumers can substitute their own enums or unions and keep
+ * IDE autocompletion on `@RequireRoles()` and `@RequirePermissions()`.
  */
 export interface AuthenticatedActor<
   TRole = string,
-  TPermission = string, // Fixed typo: 'm' to 'n'
-  TTenantId = string | number,
-  TAttributes = Record<string, unknown>
+  TPermission = string,
+  TTenantId extends string | number = string | number,
+  TAttributes = Record<string, unknown>,
 > {
-  /** Unique Identifier for the user */
+  /** Unique identifier for the actor. Must be a non-empty string. */
   id: string;
 
-  /** The type of actor: 'user', 'service', etc. */
+  /** The kind of actor: `'user'`, `'service'`, and so on. Must be non-empty. */
   type: string;
 
-  /** 
-   * The Tenant context this actor belongs to.
-   * Fixed naming: changed 'tenantID' to 'tenantId' to match Guard logic.
+  /**
+   * The tenant this actor belongs to.
+   *
+   * Required. The guard rejects an actor without a usable tenant id rather than
+   * letting a request through with an undefined tenant scope.
    */
   tenantId: TTenantId;
 
-  /** Array of roles (e.g., UserRoles.ADMIN) */
-  roles: TRole[];
+  /** Roles held by the actor. Checked with OR semantics by `@RequireRoles()`. */
+  roles: readonly TRole[];
 
-  /** Array of granular permissions (e.g., 'reports:write') */
-  permissions: TPermission[];
+  /** Granular permissions. Checked with AND semantics by `@RequirePermissions()`. */
+  permissions: readonly TPermission[];
 
-  /** 
-   * Dynamic metadata for ABAC evaluation.
-   * e.g., { department: 'finance', clearLevel: 5 }
-   */
+  /** Free-form metadata for attribute-based (ABAC) policy decisions. */
   attributes: TAttributes;
 }
 
+/** Any actor shape, for positions that must stay assignable from a consumer's narrowed type. */
+export type AnyAuthenticatedActor = AuthenticatedActor<
+  any,
+  any,
+  string | number,
+  any
+>;
+
 /**
- * Strategy Interface
- * Every auth method (JWT, API Key) must satisfy this contract.
+ * Contract every authentication method (JWT, API key, session, mTLS) implements.
  */
-export interface IAuthStrategy<T extends AuthenticatedActor<any, any, any, any> = AuthenticatedActor<any, any, any, any>> {
-  /** Unique name to identify the strategy (e.g., 'jwt', 'api-key') */
+export interface IAuthStrategy<
+  T extends AnyAuthenticatedActor = AnyAuthenticatedActor,
+> {
+  /** Identifies the strategy in logs and errors, e.g. `'jwt'`. */
   readonly name: string;
 
   /**
-   * Orchestrates the authentication logic.
-   * Returns a normalized Actor or null if the strategy doesn't apply.
+   * Attempts to authenticate the request.
+   *
+   * Return an actor on success, or `null` when this strategy does not apply so
+   * that the next registered strategy gets a turn.
+   *
+   * Throwing is also meaningful: a `401` is treated as "not me, try the next
+   * strategy", while any other `HttpException` (`403`, `423 Locked`, `429`) is
+   * treated as a deliberate decision and short-circuits the chain. Unexpected
+   * errors are logged and the chain continues, ending in a `401`.
    */
-  authenticate(request: unknown): Promise<T | null>;
+  authenticate(request: unknown): Promise<T | null> | T | null;
 }
