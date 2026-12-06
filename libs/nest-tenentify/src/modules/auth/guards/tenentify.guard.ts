@@ -8,10 +8,9 @@ import {
   Type,
   UnauthorizedException,
 } from '@nestjs/common';
-import { ModuleRef, Reflector } from '@nestjs/core';
+import { ContextIdFactory, ModuleRef, Reflector } from '@nestjs/core';
 import { STRATEGY_REGISTRY } from '../../../constants/injection-tokens.constants';
 import {
-  ALLOW_ANONYMOUS_KEY,
   CHECK_POLICIES_KEY,
   PERMISSIONS_KEY,
   ROLES_KEY,
@@ -22,6 +21,11 @@ import {
   TenentifyConfigurationError,
 } from '../../../common/exceptions/tenentify.exceptions';
 import { validateActor } from '../../../common/utils/actor.utils';
+import {
+  findIgnoredRequirements,
+  ignoredRequirementsMessage,
+  isAnonymousRoute,
+} from '../../../common/utils/anonymous.utils';
 import { isPolicyHandlerClass } from '../../../common/utils/policy.utils';
 import {
   AnyAuthenticatedActor,
@@ -48,6 +52,12 @@ type TenentifyRequest = Record<string, unknown> & {
 @Injectable()
 export class TenentifyGuard implements CanActivate {
   private readonly logger = new Logger(TenentifyGuard.name);
+
+  // Unregistered policy classes, built once and reused like singletons.
+  private readonly createdPolicies = new Map<
+    Type<IPolicyHandler>,
+    IPolicyHandler
+  >();
 
   constructor(
     private readonly reflector: Reflector,
@@ -79,14 +89,26 @@ export class TenentifyGuard implements CanActivate {
     return true;
   }
 
-  /** Strict `=== true` so only a real `@AllowAnonymous()` opens a route. */
+  /**
+   * True for an `@AllowAnonymous()` route. Throws when that route also declares
+   * requirements, since skipping them silently would fail open.
+   */
   private isAnonymousAllowed(context: ExecutionContext): boolean {
-    return (
-      this.reflector.getAllAndOverride<unknown>(ALLOW_ANONYMOUS_KEY, [
-        context.getHandler(),
-        context.getClass(),
-      ]) === true
+    const handler = context.getHandler();
+    const controller = context.getClass();
+    if (!isAnonymousRoute(this.reflector, handler, controller)) return false;
+
+    const ignored = findIgnoredRequirements(
+      this.reflector,
+      handler,
+      controller,
     );
+    if (ignored.length > 0) {
+      throw new TenentifyConfigurationError(
+        ignoredRequirementsMessage(controller, handler.name, ignored),
+      );
+    }
+    return true;
   }
 
   /**
@@ -225,7 +247,7 @@ export class TenentifyGuard implements CanActivate {
     actor: AnyAuthenticatedActor,
     context: ExecutionContext,
   ): Promise<unknown> {
-    const handler = await this.resolvePolicyHandler(policy);
+    const handler = await this.resolvePolicyHandler(policy, context);
 
     if (typeof handler.handle !== 'function') {
       throw new TenentifyConfigurationError(
@@ -240,31 +262,41 @@ export class TenentifyGuard implements CanActivate {
   }
 
   /**
-   * Resolves a policy class, whether it is a singleton provider, a scoped
-   * provider, or not registered at all.
-   *
-   * `moduleRef.get()` alone (as earlier versions used) throws
-   * `UnknownElementException` for any policy the consumer forgot to list in
-   * `providers`, turning a routine mistake into a 500 on every request to the
-   * route.
+   * Resolves a policy class as a singleton provider, a request-scoped provider,
+   * or, when it was never registered, an instance built once and reused.
    */
   private async resolvePolicyHandler(
     policy: Type<IPolicyHandler>,
+    context: ExecutionContext,
   ): Promise<IPolicyHandler> {
+    // Already known to be unregistered: skip the DI lookups that would throw.
+    const cached = this.createdPolicies.get(policy);
+    if (cached) return cached;
+
     try {
       return this.moduleRef.get(policy, { strict: false });
     } catch {
-      /* not a singleton provider — try the scoped container */
+      /* not a singleton provider — try the request scope */
     }
 
+    // Tie the scoped instance to this request so `@Inject(REQUEST)` works.
+    const request = context.switchToHttp().getRequest<object>();
+    const contextId = ContextIdFactory.getByRequest(request);
+    this.moduleRef.registerRequestByContextId(request, contextId);
     try {
-      return await this.moduleRef.resolve(policy, undefined, { strict: false });
+      return await this.moduleRef.resolve(policy, contextId, { strict: false });
     } catch {
-      /* not registered at all — construct it */
+      /* not registered at all — build it once */
     }
 
     try {
-      return await this.moduleRef.create(policy);
+      const created = await this.moduleRef.create(policy);
+      this.createdPolicies.set(policy, created);
+      this.logger.warn(
+        `Policy "${policy.name}" is not registered in any module's providers; ` +
+          'created one instance for reuse. Register it to silence this warning.',
+      );
+      return created;
     } catch (error) {
       throw new TenentifyConfigurationError(
         `Policy "${policy.name}" could not be resolved or instantiated. Register it ` +

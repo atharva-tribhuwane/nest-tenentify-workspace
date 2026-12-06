@@ -10,7 +10,7 @@ body:
         file it here.** Use the
         [Security tab](https://github.com/atharva-tribhuwane/nest-tenentify-workspace/security/advisories)
         so a fix can ship before the details are public. See
-        [SECURITY.md](https://github.com/atharva-tribhuwane/nest-tenentify-workspace/blob/main/SECURITY.md).
+        [SECURITY.md](https://github.com/atharva-tribhuwane/nest-tenentify-workspace/blob/master/SECURITY.md).
 
   - type: input
     id: version

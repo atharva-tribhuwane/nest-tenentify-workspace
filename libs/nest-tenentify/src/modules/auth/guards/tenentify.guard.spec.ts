@@ -1,10 +1,16 @@
 import {
+  ExecutionContext,
   ForbiddenException,
   HttpException,
+  Inject,
   Injectable,
   Logger,
+  Scope,
   UnauthorizedException,
 } from '@nestjs/common';
+import { ModuleRef, REQUEST, Reflector } from '@nestjs/core';
+import { TenentifyConfigurationError } from '../../../common/exceptions/tenentify.exceptions';
+import { TenentifyGuard } from './tenentify.guard';
 import {
   runGuard,
   strategyReturning,
@@ -293,6 +299,51 @@ describe('TenentifyGuard', () => {
       expect(allowed).toBe(true);
     });
 
+    it('builds an unregistered policy once and reuses it (regression: BUG-26)', async () => {
+      let instances = 0;
+      class UnregisteredPolicy implements IPolicyHandler {
+        constructor() {
+          instances++;
+        }
+        handle() {
+          return true;
+        }
+      }
+      const warn = jest
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => undefined);
+
+      const { allowed } = await runGuard({
+        methodDecorators: [CheckPolicies(UnregisteredPolicy)],
+        repeat: 3,
+      });
+
+      expect(allowed).toBe(true);
+      expect(instances).toBe(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+      warn.mockRestore();
+    });
+
+    it('gives a request-scoped policy the current request (regression: BUG-23)', async () => {
+      let injected: unknown;
+      @Injectable({ scope: Scope.REQUEST })
+      class RequestScopedPolicy implements IPolicyHandler {
+        constructor(@Inject(REQUEST) private readonly req: unknown) {}
+        handle() {
+          injected = this.req;
+          return true;
+        }
+      }
+
+      const { allowed, request } = await runGuard({
+        methodDecorators: [CheckPolicies(RequestScopedPolicy)],
+        providers: [RequestScopedPolicy],
+      });
+
+      expect(allowed).toBe(true);
+      expect(injected).toBe(request);
+    });
+
     it('lets an error thrown inside a policy propagate', async () => {
       const boom = () => {
         throw new Error('policy exploded');
@@ -334,11 +385,67 @@ describe('TenentifyGuard', () => {
       });
       expect(allowed).toBe(true);
     });
+
+    it('lets a method opt out of its controller requirements', async () => {
+      const { allowed } = await runGuard({
+        strategy: strategyReturning(null),
+        classDecorators: [RequireRoles('ADMIN')],
+        methodDecorators: [AllowAnonymous()],
+      });
+      expect(allowed).toBe(true);
+    });
+
+    // BUG-21: an anonymous controller silently skipped its methods' requirements.
+    it.each([
+      ['roles', RequireRoles('ADMIN'), '@RequireRoles()'],
+      ['permissions', RequirePermissions('a:b'), '@RequirePermissions()'],
+      ['policies', CheckPolicies(() => true), '@CheckPolicies()'],
+    ])(
+      'fails startup when an anonymous controller has a method with %s (regression: BUG-21)',
+      async (_label, requirement, named) => {
+        await expect(
+          runGuard({
+            classDecorators: [AllowAnonymous()],
+            methodDecorators: [requirement],
+          }),
+        ).rejects.toThrow(named);
+      },
+    );
+
+    it('fails startup when one method is both anonymous and restricted (regression: BUG-21)', async () => {
+      await expect(
+        runGuard({
+          methodDecorators: [AllowAnonymous(), RequireRoles('ADMIN')],
+        }),
+      ).rejects.toThrow(TenentifyConfigurationError);
+    });
+
+    it('also denies at request time if the route was never validated (regression: BUG-21)', async () => {
+      @AllowAnonymous()
+      class Unscanned {
+        @RequireRoles('ADMIN')
+        admin() {}
+      }
+      const guard = new TenentifyGuard(
+        new Reflector(),
+        new TenantContext(),
+        {} as ModuleRef,
+        [],
+      );
+      const context = {
+        getHandler: () => Unscanned.prototype.admin,
+        getClass: () => Unscanned,
+      } as unknown as ExecutionContext;
+
+      await expect(guard.canActivate(context)).rejects.toThrow(
+        'Unscanned.admin is @AllowAnonymous() but also declares @RequireRoles()',
+      );
+    });
   });
 
   // BUG-02 is about the scope reaching the HANDLER, which a guard cannot do on
   // its own. That is covered end-to-end over real HTTP in
-  // test/tenant-scope.e2e-spec.ts, and at the unit level in the interceptor's
+  // test/tenant-scope.e2e.spec.ts, and at the unit level in the interceptor's
   // own spec. What the guard must do is make the tenant readable for the rest of
   // its own pipeline, which the policy test above asserts.
   describe('tenant scope within the guard pipeline', () => {

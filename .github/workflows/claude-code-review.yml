@@ -24,7 +24,10 @@ permissions:
 jobs:
   review:
     name: Review
-    if: github.event.pull_request.draft == false
+    # Fork PRs get no secrets, so the review could only fail there.
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -73,4 +76,4 @@ jobs:
             Be specific about the input or sequence that triggers each problem.
             Do not approve or request changes; leave the verdict to a human.
           claude_args: |
-            --allowedTools "Read,Grep,Glob,Bash(gh pr diff*),Bash(gh pr view*),Bash(git diff*),Bash(git log*),Bash(npm ci),Bash(npm test*),Bash(npx jest*)"
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment*),Read,Grep,Glob,Bash(gh pr diff*),Bash(gh pr view*),Bash(git diff*),Bash(git log*),Bash(npm ci),Bash(npm test*),Bash(npx jest*)"

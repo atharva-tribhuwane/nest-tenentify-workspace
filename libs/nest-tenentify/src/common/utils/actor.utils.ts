@@ -74,10 +74,12 @@ export function validateActor(
     permissions: Object.freeze([
       ...((candidate.permissions as unknown[]) ?? []),
     ]),
-    attributes: (candidate.attributes as Record<string, unknown>) ?? {},
+    attributes: Object.freeze({
+      ...((candidate.attributes as Record<string, unknown>) ?? {}),
+    }),
   } as unknown as AuthenticatedActor;
 
-  // Frozen so that a later interceptor or handler cannot escalate privileges by
-  // mutating the actor the guard already authorized (e.g. `actor.roles.push`).
+  // Frozen, including `attributes`, so nothing after the guard can change what
+  // roles, permissions and ABAC policies were checked against.
   return { ok: true, actor: Object.freeze(actor) };
 }

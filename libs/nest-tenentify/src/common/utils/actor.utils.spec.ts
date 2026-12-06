@@ -38,6 +38,22 @@ describe('validateActor', () => {
     expect(result.actor).toMatchObject(base);
   });
 
+  it('freezes attributes so policy input cannot change after authorization (regression: BUG-25)', () => {
+    const result = validateActor(base);
+    if (!result.ok) throw new Error('expected a valid actor');
+    const attributes = result.actor.attributes;
+    expect(Object.isFrozen(attributes)).toBe(true);
+    expect(() => {
+      attributes.dept = 'engineering';
+    }).toThrow();
+  });
+
+  it('does not freeze the object the strategy passed in', () => {
+    const attributes = { dept: 'finance' };
+    validateActor({ ...base, attributes });
+    expect(Object.isFrozen(attributes)).toBe(false);
+  });
+
   it('preserves extra fields a strategy attached', () => {
     const result = validateActor({ ...base, sessionId: 's1' });
     expect(result.ok).toBe(true);

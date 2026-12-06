@@ -48,7 +48,8 @@ export const RequirePermissions = <T = string>(
  * `@CurrentActor()` will not work on an anonymous route.
  *
  * Applied to a controller it exempts every route in it, and a method cannot
- * opt back in.
+ * opt back in. Startup fails if an anonymous route also declares roles,
+ * permissions or policies, since those would never be checked.
  */
 export const AllowAnonymous = (): CustomDecorator =>
   SetMetadata(ALLOW_ANONYMOUS_KEY, true);

@@ -1,40 +1,98 @@
 # nest-tenentify
 
-A small, production-minded multi-tenant + auth toolkit for NestJS.
+Authentication, authorization and tenant isolation for multi-tenant NestJS
+applications.
 
-- **Authentication orchestration** via pluggable strategies (`IAuthStrategy`)
-- **RBAC** via `@RequireRoles(...)`
-- **Granular permissions** via `@RequirePermissions(...)`
-- **Policies (ABAC / custom rules)** via `@CheckPolicies(...)` — function or DI class
-- **Tenant isolation** via `AsyncLocalStorage` (`TenantContext`)
+One guard answers three questions for every request — who is calling, which
+tenant they belong to, and whether they may do this — and the tenant then
+follows the request into your services so every query can be scoped to it.
 
-No runtime dependencies. `@nestjs/common`, `@nestjs/core`, `reflect-metadata`
-and `rxjs` are peer dependencies, resolved from your own tree.
+- **Pluggable authentication.** Bring your own strategies (JWT, API key,
+  session, mTLS). They are tried in order; the first to return an actor wins.
+- **Roles, permissions and policies.** `@RequireRoles()`, `@RequirePermissions()`
+  and `@CheckPolicies()` for RBAC, fine-grained permissions and ABAC rules.
+- **Tenant context.** `TenantContext` exposes the current tenant to any service,
+  backed by `AsyncLocalStorage`, with no request-scoped providers.
+- **Fails closed.** Unknown or malformed input denies; misconfiguration stops
+  the application at startup.
+- **No runtime dependencies.** Only NestJS peer dependencies.
 
-> **Upgrading from 1.0.0?** 1.0.0 contains authorization-bypass defects and
-> could not boot with `isGlobalGuard: true` at all. See
-> [Migrating from 1.0.0](#migrating-from-100) and the
-> [security audit](https://github.com/atharva-tribhuwane/nest-tenentify-workspace/blob/main/docs/security/SECURITY-AUDIT.md).
+## Contents
 
-## Install
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [How a request is processed](#how-a-request-is-processed)
+- [Configuration](#configuration)
+- [Authentication strategies](#authentication-strategies)
+- [Authorization](#authorization)
+- [Accessing the actor](#accessing-the-actor)
+- [Tenant context](#tenant-context)
+- [Errors and status codes](#errors-and-status-codes)
+- [Limitations](#limitations)
+- [Migrating from 1.0.0](#migrating-from-100)
+- [API reference](#api-reference)
+- [Security](#security)
+
+## Requirements
+
+| Dependency         | Version          |
+| ------------------ | ---------------- |
+| Node.js            | 20.11 or later   |
+| `@nestjs/common`   | 10.x or 11.x     |
+| `@nestjs/core`     | 10.x or 11.x     |
+| `reflect-metadata` | 0.1.13+ or 0.2.x |
+| `rxjs`             | 7.x              |
+
+## Installation
 
 ```bash
-npm i nest-tenentify
+npm install nest-tenentify
 ```
 
-Requires Node 20.11+ and NestJS 10 or 11.
+## Quick start
 
-## Setup
+**1. Write a strategy** that turns a request into an actor, or returns `null`
+when it does not apply.
+
+```ts
+import { Injectable } from '@nestjs/common';
+import { AuthenticatedActor, IAuthStrategy } from 'nest-tenentify';
+
+@Injectable()
+export class JwtStrategy implements IAuthStrategy {
+  readonly name = 'jwt';
+
+  constructor(private readonly jwt: JwtService) {}
+
+  async authenticate(request: unknown): Promise<AuthenticatedActor | null> {
+    const header = (request as { headers: Record<string, string | undefined> })
+      .headers.authorization;
+    if (!header?.startsWith('Bearer ')) return null;
+
+    const claims = await this.jwt.verifyAsync(header.slice(7));
+    return {
+      id: claims.sub,
+      type: 'user',
+      tenantId: claims.tenantId,
+      roles: claims.roles ?? [],
+      permissions: claims.permissions ?? [],
+      attributes: {},
+    };
+  }
+}
+```
+
+**2. Register the module.**
 
 ```ts
 import { Module } from '@nestjs/common';
 import { NestTenentifyModule } from 'nest-tenentify';
-import { JwtAuthStrategy } from './auth/jwt.strategy';
 
 @Module({
   imports: [
     NestTenentifyModule.register({
-      strategies: [JwtAuthStrategy],
+      strategies: [JwtStrategy],
       isGlobalGuard: true,
     }),
   ],
@@ -42,84 +100,33 @@ import { JwtAuthStrategy } from './auth/jwt.strategy';
 export class AppModule {}
 ```
 
-`isGlobalGuard: true` is the recommended setting: every route is protected by
-default and you exempt routes explicitly with `@AllowAnonymous()`. The
-alternative — `false` plus `@UseGuards(TenentifyGuard)` per controller — means a
-controller added later is unprotected until someone remembers to guard it.
-
-`register()` validates its options and throws during startup on an empty or
-malformed `strategies` list, rather than booting into a state where every
-request answers 401 for no visible reason.
-
-### Options
-
-| Option                | Default    | Description                                                                                                               |
-| --------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `strategies`          | _required_ | Strategy classes, tried in order. Must be non-empty.                                                                      |
-| `isGlobalGuard`       | `false`    | Register `TenentifyGuard` application-wide.                                                                               |
-| `autoBindInterceptor` | `true`     | Bind `TenantContextInterceptor` application-wide. Leave this on — it is what carries the tenant scope into your handlers. |
-
-## Writing a strategy
-
-Return an `AuthenticatedActor` when you can authenticate the request, or `null`
-when the strategy does not apply so the next one gets a turn.
+**3. Protect routes and read the tenant.**
 
 ```ts
-import { Injectable } from '@nestjs/common';
-import { AuthenticatedActor, IAuthStrategy } from 'nest-tenentify';
+@Controller('orders')
+export class OrdersController {
+  constructor(private readonly orders: OrdersService) {}
+
+  @Get()
+  @RequirePermissions('orders:read')
+  list() {
+    return this.orders.list();
+  }
+}
 
 @Injectable()
-export class ApiKeyStrategy implements IAuthStrategy {
-  readonly name = 'api-key';
+export class OrdersService {
+  constructor(private readonly tenant: TenantContext) {}
 
-  async authenticate(request: unknown): Promise<AuthenticatedActor | null> {
-    const req = request as { headers?: Record<string, string | undefined> };
-    const apiKey = req.headers?.['x-api-key'];
-    if (!apiKey) return null;
-
-    const key = await this.keys.verify(apiKey); // your verification
-    if (!key) return null;
-
-    return {
-      id: key.id,
-      type: 'service',
-      tenantId: key.tenantId,
-      roles: ['SERVICE'],
-      permissions: ['reports:read'],
-      attributes: {},
-    };
+  list() {
+    return this.repo.find({
+      where: { tenantId: this.tenant.getTenantIdOrThrow() },
+    });
   }
 }
 ```
 
-**`id`, `type` and `tenantId` are required.** The guard rejects an actor missing
-any of them with a 401 and logs the reason — an actor with no tenant would
-otherwise be authorized with an undefined tenant scope, which is a cross-tenant
-read waiting to happen. `roles`, `permissions` and `attributes` default to empty
-when absent.
-
-The actor the guard hands downstream is **frozen**, so nothing later in the
-request can escalate it by mutating `roles`.
-
-### Throwing from a strategy
-
-Throwing is meaningful, not just an error path:
-
-| What you throw                               | What happens                                                 |
-| -------------------------------------------- | ------------------------------------------------------------ |
-| `UnauthorizedException` (401)                | Treated as "not my request" — the next strategy is tried     |
-| Any other `HttpException` (403, 423, 429, …) | A deliberate decision; short-circuits and reaches the client |
-| Anything else                                | Logged at error level, and the chain continues               |
-
-That last row matters: an unreachable JWKS endpoint would otherwise look
-identical to a bad password, with nothing in the logs.
-
-## Decorators
-
-### `@AllowAnonymous()`
-
-The escape hatch for login, signup and health routes under a global guard.
-Skips authentication _and_ authorization.
+**4. Open the routes that must stay public.**
 
 ```ts
 @Controller('auth')
@@ -130,44 +137,233 @@ export class AuthController {
 }
 ```
 
-Applied to a controller it exempts every route in it, and a method cannot opt
-back in. `@CurrentActor()` does not work on an anonymous route.
+## How a request is processed
 
-### `@RequireRoles(...)` — the actor needs **any one** of these
+1. **Anonymous check.** An `@AllowAnonymous()` route skips every step below.
+2. **Authentication.** Strategies run in registration order until one returns an
+   actor. If none does, the request gets `401`.
+3. **Validation.** The actor is checked (`id`, `type` and `tenantId` are
+   required), normalized and frozen, then attached to the request.
+4. **Tenant scope.** The actor's `tenantId` becomes the current tenant.
+5. **Roles**, then **permissions**, then **policies**. The first failure ends
+   the request with `403`.
+6. **Handler.** `TenantContextInterceptor` runs your handler inside the tenant
+   scope, so services and repositories it calls can read the tenant.
+
+## Configuration
+
+```ts
+NestTenentifyModule.register(options: TenentifyModuleOptions)
+```
+
+| Option                | Type                    | Default    | Description                                                                                  |
+| --------------------- | ----------------------- | ---------- | -------------------------------------------------------------------------------------------- |
+| `strategies`          | `Type<IAuthStrategy>[]` | _required_ | Strategy classes, tried in order. Must be non-empty and contain no duplicates.               |
+| `isGlobalGuard`       | `boolean`               | `false`    | Apply `TenentifyGuard` to every route.                                                       |
+| `autoBindInterceptor` | `boolean`               | `true`     | Apply `TenantContextInterceptor` to every route. Without it, handlers do not see the tenant. |
+
+The module is global, so `TenantContext` and `TenentifyGuard` can be injected
+anywhere. Invalid options throw `TenentifyConfigurationError` at startup.
+
+### Global guard or per-controller guard
+
+`isGlobalGuard: true` is recommended. Every route is protected by default and
+public routes are opted out explicitly with `@AllowAnonymous()`, so a newly
+added controller cannot be left open by accident.
+
+With `isGlobalGuard: false`, apply the guard yourself:
+
+```ts
+@Controller('reports')
+@UseGuards(TenentifyGuard)
+export class ReportsController {}
+```
+
+### Optional middleware
+
+`TenantContextMiddleware` creates an isolated tenant store at the very start of
+each request. The library works without it; mount it if other middleware or
+global interceptors registered with `app.useGlobalInterceptors()` need the
+tenant scope too.
+
+```ts
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer.apply(TenantContextMiddleware).forRoutes('*path'); // '*' on Express 4
+  }
+}
+```
+
+## Authentication strategies
+
+A strategy implements `IAuthStrategy`:
+
+```ts
+interface IAuthStrategy {
+  readonly name: string;
+  authenticate(
+    request: unknown,
+  ): Promise<AuthenticatedActor | null> | AuthenticatedActor | null;
+}
+```
+
+Strategies are ordinary providers, so they can inject services. Register them
+only through `strategies`; the module provides them for you.
+
+### The actor
+
+```ts
+interface AuthenticatedActor<TRole, TPermission, TTenantId, TAttributes> {
+  id: string;
+  type: string; // 'user', 'service', ...
+  tenantId: TTenantId; // string | number
+  roles: readonly TRole[];
+  permissions: readonly TPermission[];
+  attributes: TAttributes; // input for ABAC policies
+}
+```
+
+| Field                  | Rule                                         |
+| ---------------------- | -------------------------------------------- |
+| `id`, `type`           | Required, non-empty strings.                 |
+| `tenantId`             | Required. Non-empty string or finite number. |
+| `roles`, `permissions` | Optional arrays. Default to `[]`.            |
+| `attributes`           | Optional plain object. Defaults to `{}`.     |
+
+An actor that breaks these rules is rejected with `401` and the reason is
+logged. The accepted actor is frozen, including `roles`, `permissions` and
+`attributes`, so nothing after the guard can change what was authorized.
+
+Use the generics to get autocompletion for your own roles and permissions:
+
+```ts
+type AppActor = AuthenticatedActor<
+  'ADMIN' | 'MEMBER',
+  `orders:${'read' | 'write'}`
+>;
+```
+
+### Returning and throwing
+
+| Strategy outcome                              | Result                                               |
+| --------------------------------------------- | ---------------------------------------------------- |
+| Returns an actor                              | Authenticated; no further strategies run.            |
+| Returns `null` or `undefined`                 | The next strategy is tried.                          |
+| Throws `UnauthorizedException`                | Treated as "not mine"; the next strategy is tried.   |
+| Throws any other `HttpException` (403, 429 …) | Sent to the client as is; no further strategies run. |
+| Throws anything else                          | Logged as an error; the next strategy is tried.      |
+
+If no strategy produces an actor, the response is `401`.
+
+## Authorization
+
+### `@RequireRoles(...roles)`
+
+The actor needs **at least one** of the roles.
 
 ```ts
 @Get()
 @RequireRoles('ADMIN', 'OWNER')
-adminOnly() {}
+settings() {}
 ```
 
-### `@RequirePermissions(...)` — the actor needs **all** of these
+### `@RequirePermissions(...permissions)`
+
+The actor needs **every** permission.
 
 ```ts
 @Post()
 @RequirePermissions('reports:write', 'reports:publish')
-create() {}
+publish() {}
 ```
 
-### Controller and method requirements both apply
+### `@CheckPolicies(...policies)`
 
-Both levels are enforced independently. A method cannot weaken what its
-controller declared:
+Every policy must return exactly `true`. Any other value, including a truthy
+non-boolean or an un-awaited promise, denies.
+
+A policy is either a function:
 
 ```ts
-@Controller('billing')
-@RequireRoles('FINANCE') // enforced on every route below
-export class BillingController {
-  @Get('invoices')
-  @RequireRoles('FINANCE_ADMIN') // AND this, not instead of it
-  invoices() {}
+const isInternal = (actor: AuthenticatedActor) =>
+  actor.attributes['isInternal'] === true;
+
+@Get()
+@CheckPolicies(isInternal)
+internalOnly() {}
+```
+
+or a class, which can inject dependencies:
+
+```ts
+@Injectable()
+export class CanReadBillingPolicy implements IPolicyHandler {
+  constructor(private readonly billing: BillingService) {}
+
+  handle(actor: AuthenticatedActor, ctx: ExecutionContext) {
+    return this.billing.isSubscribed(actor.tenantId);
+  }
+}
+
+@Get('invoices')
+@CheckPolicies(CanReadBillingPolicy)
+invoices() {}
+```
+
+Register policy classes in a module's `providers`. Request-scoped policies
+(`Scope.REQUEST`) are supported and receive the current request through
+`@Inject(REQUEST)`. An unregistered class is created once, reused, and a warning
+is logged.
+
+Policies run after the tenant scope is set, so they can use `TenantContext`.
+
+### `@AllowAnonymous()`
+
+Marks a route, or every route of a controller, as public. Authentication and
+authorization are skipped, so `@CurrentActor()` is not available.
+
+```ts
+@Controller('users')
+@RequireRoles('ADMIN')
+export class UsersController {
+  @Post('invite/accept')
+  @AllowAnonymous() // exempt from the controller's role requirement
+  acceptInvite() {}
 }
 ```
 
-Calling any of these with no arguments throws at startup — an empty requirement
-reads like a check but permits everyone.
+An anonymous route must not also declare requirements. These fail at startup
+with `TenentifyConfigurationError`, because the requirements would never be
+checked:
 
-### `@CurrentActor()`
+```ts
+@Controller('admin')
+@AllowAnonymous()
+export class AdminController {
+  @Get()
+  @RequireRoles('ADMIN') // error: would never run
+  dashboard() {}
+}
+```
+
+### Combining controller and method requirements
+
+Requirements on a controller and on its methods are **both** enforced. A method
+can add requirements but cannot loosen its controller's.
+
+```ts
+@Controller('billing')
+@RequireRoles('FINANCE')
+export class BillingController {
+  @Get('refunds')
+  @RequireRoles('FINANCE_ADMIN') // needs FINANCE and FINANCE_ADMIN
+  refunds() {}
+}
+```
+
+Calling any requirement decorator with no arguments is a startup error.
+
+## Accessing the actor
 
 ```ts
 @Get('me')
@@ -181,180 +377,99 @@ tenant(@CurrentActor('tenantId') tenantId: string) {
 }
 ```
 
-Throws `ActorNotFoundError` when no actor is attached, rather than injecting
-`undefined`. An absent actor means the guard did not run for the route, and
-`undefined` is the dangerous outcome — a check like
-`if (actor?.roles.includes('ADMIN'))` reads it as "an actor with no roles" and
-carries on.
-
-## Policies
-
-Every listed policy must return **exactly `true`**. A truthy non-boolean denies
-— including a promise you forgot to `await`, which is always truthy and would
-otherwise grant access to everyone.
-
-Controller-level and method-level policies are both evaluated.
-
-### Function policy
-
-```ts
-const isInternal = (actor: AuthenticatedActor) =>
-  actor.attributes?.['isInternal'] === true;
-
-@Get()
-@CheckPolicies(isInternal)
-internalOnly() {}
-```
-
-### Class policy
-
-```ts
-@Injectable()
-export class CanReadBillingPolicy implements IPolicyHandler {
-  constructor(private readonly billing: BillingService) {}
-
-  async handle(actor: AuthenticatedActor, ctx: ExecutionContext): Promise<boolean> {
-    return this.billing.isSubscribed(actor.tenantId);
-  }
-}
-
-@Get()
-@CheckPolicies(CanReadBillingPolicy)
-invoices() {}
-```
-
-Registering the policy in your module's `providers` is recommended so its own
-dependencies are injected. If it is not registered, the guard constructs it
-directly rather than failing the request.
-
-Prefer `handle(...)` as a method over `handle = () => ...` as an instance field.
-Both work, but the prototype form is detected more reliably.
+`@CurrentActor()` throws `ActorNotFoundError` (`401`) when the guard did not run
+for the route, instead of injecting `undefined`.
 
 ## Tenant context
 
-```ts
-@Injectable()
-export class OrdersService {
-  constructor(private readonly tenantContext: TenantContext) {}
+Inject `TenantContext` wherever you need the current tenant.
 
-  async listOrders() {
-    const tenantId = this.tenantContext.getTenantIdOrThrow();
-    return this.repo.find({ where: { tenantId } });
-  }
-}
-```
+| Method                    | Description                                                    |
+| ------------------------- | -------------------------------------------------------------- |
+| `getTenantIdOrThrow()`    | The current tenant, or throws `TenantContextUnavailableError`. |
+| `getTenantId()`           | The current tenant, or `undefined`.                            |
+| `hasTenant()`             | Whether a tenant is in scope.                                  |
+| `run(tenantId, callback)` | Runs `callback` with `tenantId` in scope.                      |
+| `exit(callback)`          | Runs `callback` with no tenant in scope.                       |
 
-**Use `getTenantIdOrThrow()` in repositories, not `getTenantId()`.** It turns a
-missing scope into a crash instead of a query across every tenant's rows —
-TypeORM and Prisma both treat `where: { tenantId: undefined }` as "no
-condition".
+Use `getTenantIdOrThrow()` when building queries. Most ORMs treat
+`where: { tenantId: undefined }` as no condition at all, so a missing tenant
+would otherwise read every tenant's rows.
 
-| Method                 | Description                                                                  |
-| ---------------------- | ---------------------------------------------------------------------------- |
-| `getTenantId()`        | The tenant in scope, or `undefined`                                          |
-| `getTenantIdOrThrow()` | The tenant in scope, or throws `TenantContextUnavailableError`               |
-| `hasTenant()`          | Whether a tenant is in scope                                                 |
-| `run(tenantId, cb)`    | Runs `cb` with `tenantId` in scope — for queue consumers, cron jobs, scripts |
-| `exit(cb)`             | Runs `cb` with no tenant in scope, for a deliberate cross-tenant query       |
+### Outside HTTP requests
 
-`run()` rejects an empty, blank, `NaN` or non-string/number tenant id.
-
-### Outside an HTTP request
+Queue consumers, cron jobs and scripts have no guard, so set the scope
+explicitly. The scope lasts until the callback's promise settles.
 
 ```ts
-await this.tenantContext.run(job.tenantId, async () => {
+await this.tenant.run(job.tenantId, async () => {
   await this.orders.reconcile();
 });
 ```
 
-### How the scope reaches your handler
+`exit()` is for deliberate cross-tenant work such as admin reports. Keep it
+rare and easy to find.
 
-`TenantContextInterceptor`, bound for you by the module, wraps the route handler
-so it executes inside the scope. A guard cannot do this alone:
-`AsyncLocalStorage.run()` inside a guard ends its scope before the handler is
-invoked, and `enterWith()` does not propagate out of the guard's async context.
+## Errors and status codes
 
-For extra isolation you can mount `TenantContextMiddleware`, which establishes
-the store at the very start of the request:
+| Situation                                      | Error                           | Status  |
+| ---------------------------------------------- | ------------------------------- | ------- |
+| No strategy produced an actor                  | `UnauthorizedException`         | 401     |
+| A strategy returned an invalid actor           | `InvalidActorError`             | 401     |
+| `@CurrentActor()` with no actor on the request | `ActorNotFoundError`            | 401     |
+| A role, permission or policy check failed      | `AuthorizationDeniedError`      | 403     |
+| Tenant read with no tenant in scope            | `TenantContextUnavailableError` | 500     |
+| Invalid options or decorator usage             | `TenentifyConfigurationError`   | startup |
 
-```ts
-export class AppModule implements NestModule {
-  configure(consumer: MiddlewareConsumer) {
-    consumer.apply(TenantContextMiddleware).forRoutes('*path'); // '*' on Express 4
-  }
-}
-```
+`TenantContextUnavailableError` is intentionally not an `HttpException`: it
+means code tried to run an unscoped query, which should surface as a crash.
 
-## Errors
+## Limitations
 
-| Error                           | Extends                 | When                                              |
-| ------------------------------- | ----------------------- | ------------------------------------------------- |
-| `TenentifyConfigurationError`   | `Error`                 | Bad module options or decorator usage, at startup |
-| `InvalidActorError`             | `UnauthorizedException` | A strategy returned an unusable actor             |
-| `ActorNotFoundError`            | `UnauthorizedException` | `@CurrentActor()` with no actor on the request    |
-| `AuthorizationDeniedError`      | `ForbiddenException`    | A declared requirement was not met                |
-| `TenantContextUnavailableError` | `Error`                 | Tenant read with no tenant in scope               |
-
-`TenantContextUnavailableError` is deliberately not an `HttpException`: reaching
-it means a repository was about to run unscoped, which should surface as a 500
-and a stack trace.
+- **HTTP only.** The guard reads the request through `switchToHttp()`. GraphQL,
+  WebSocket and microservice contexts are not supported yet.
+- **No `registerAsync()`.** Inject `ConfigService` into your strategies to
+  configure them.
+- **A method cannot re-require authentication** inside an
+  `@AllowAnonymous()` controller. Split the controller instead.
+- **Register the module once.** It is global; registering it in several modules
+  binds the guard more than once.
 
 ## Migrating from 1.0.0
 
-1.0.0 could not boot with `isGlobalGuard: true`, so most consumers were on
-`isGlobalGuard: false`. Changes that may affect you:
+- `isGlobalGuard: true` now works. Add `@AllowAnonymous()` to login, signup and
+  health routes when you enable it.
+- Controller requirements are now enforced together with method requirements,
+  instead of being replaced by them.
+- Policies must return exactly `true`.
+- Strategies must return `id`, `type` and `tenantId`.
+- Requirement decorators with no arguments, and anonymous routes with
+  requirements, now fail at startup.
+- `@CurrentActor()` throws instead of injecting `undefined`.
+- A non-401 `HttpException` thrown by a strategy now reaches the client.
+- The actor is frozen; code that modified `request.actor` will throw.
+- Import everything from `nest-tenentify`; deep imports no longer resolve.
 
-- **Policies must return exactly `true`.** A policy returning a truthy
-  non-boolean now denies. Check for an unawaited promise.
-- **Controller-level requirements are now enforced** in addition to
-  method-level ones. A route that relied on a method decorator overriding its
-  controller will now be stricter.
-- **Strategies must return `id`, `type` and `tenantId`.** An actor missing any
-  of them is rejected with a 401.
-- **Empty decorators throw at startup.** `@RequireRoles()` with no arguments is
-  now a configuration error.
-- **`@CurrentActor()` throws** instead of injecting `undefined` when the guard
-  has not run.
-- **`@AllowAnonymous()` is required** for login and health routes once you turn
-  on `isGlobalGuard`.
-- **A non-401 `HttpException` from a strategy now propagates** instead of being
-  swallowed into a generic 401.
-- **The actor is frozen.** Code that mutated `request.actor` will throw.
-- **Deep imports no longer resolve.** Import from `nest-tenentify`.
+## API reference
 
-## Public API
-
-```ts
-import {
-  NestTenentifyModule,
-  TenentifyGuard,
-  TenantContext,
-  TenantContextInterceptor,
-  TenantContextMiddleware,
-  CurrentActor,
-  RequireRoles,
-  RequirePermissions,
-  CheckPolicies,
-  AllowAnonymous,
-  type AuthenticatedActor,
-  type IAuthStrategy,
-  type IPolicyHandler,
-  type Policy,
-  type TenentifyModuleOptions,
-  TenentifyConfigurationError,
-  InvalidActorError,
-  ActorNotFoundError,
-  AuthorizationDeniedError,
-  TenantContextUnavailableError,
-} from 'nest-tenentify';
-```
+| Export                                                                                                                                 | Kind        |
+| -------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `NestTenentifyModule`                                                                                                                  | Module      |
+| `TenentifyGuard`                                                                                                                       | Guard       |
+| `TenantContext`                                                                                                                        | Service     |
+| `TenantContextInterceptor`                                                                                                             | Interceptor |
+| `TenantContextMiddleware`                                                                                                              | Middleware  |
+| `AllowAnonymous`, `RequireRoles`, `RequirePermissions`, `CheckPolicies`, `CurrentActor`                                                | Decorators  |
+| `AuthenticatedActor`, `AnyAuthenticatedActor`, `IAuthStrategy`, `IPolicyHandler`, `Policy`, `PolicyFunction`, `TenentifyModuleOptions` | Types       |
+| `TenentifyConfigurationError`, `InvalidActorError`, `ActorNotFoundError`, `AuthorizationDeniedError`, `TenantContextUnavailableError`  | Errors      |
+| `ROLES_KEY`, `PERMISSIONS_KEY`, `CHECK_POLICIES_KEY`, `ALLOW_ANONYMOUS_KEY`, `STRATEGY_REGISTRY`, `AUTH_OPTIONS`                       | Constants   |
 
 ## Security
 
-Report vulnerabilities privately — see
-[SECURITY.md](https://github.com/atharva-tribhuwane/nest-tenentify-workspace/blob/main/SECURITY.md).
-Releases are published from CI with provenance; verify with
-`npm audit signatures`.
+Please report vulnerabilities privately as described in
+[SECURITY.md](https://github.com/atharva-tribhuwane/nest-tenentify-workspace/blob/master/SECURITY.md).
+Fixed issues are listed in the
+[security audit](https://github.com/atharva-tribhuwane/nest-tenentify-workspace/blob/master/docs/security/SECURITY-AUDIT.md).
 
 ## License
 

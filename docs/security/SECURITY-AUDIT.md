@@ -19,7 +19,7 @@ covers defects in the library's own code.
 
 Every finding below was **reproduced against 1.0.0 before being fixed** — none
 are inferred from reading the code. The reproduction output is quoted verbatim
-under each entry. Each fix carries a regression test tagged with the finding's
+under each entry. Most fixes carry a regression test tagged with the finding's
 ID, so you can go from a line in this table to the test defending it:
 
 ```bash
@@ -49,12 +49,19 @@ Severity reflects impact on a consumer of the library, not effort to fix.
 | [BUG-15](#bug-15) | The authorized actor is mutable                                            | Medium   | Fixed                 |
 | [BUG-16](#bug-16) | `TenantContext.run()` accepts unusable tenant ids                          | Medium   | Fixed                 |
 | [BUG-17](#bug-17) | No `registerAsync()`, so strategies cannot be configured asynchronously    | Low      | **Open**              |
-| [BUG-18](#bug-18) | A method cannot opt back in under a class-level `@AllowAnonymous()`        | Low      | **Open**              |
+| [BUG-21](#bug-21) | `@AllowAnonymous()` controller silently skips its methods' requirements    | High     | Fixed                 |
+| [BUG-22](#bug-22) | The real-HTTP test suite never ran in `npm test` or CI                     | High     | Fixed                 |
+| [BUG-23](#bug-23) | Request-scoped policies receive `REQUEST === undefined`                    | Medium   | Fixed                 |
+| [BUG-24](#bug-24) | `TenantContextInterceptor` leaks the handler stream on unsubscribe         | Medium   | Fixed                 |
+| [BUG-25](#bug-25) | Actor `attributes` stayed mutable after authorization                      | Medium   | Fixed                 |
+| [BUG-26](#bug-26) | Unregistered policy classes were rebuilt on every request                  | Low      | Fixed                 |
+| [BUG-18](#bug-18) | A method cannot opt back in under a class-level `@AllowAnonymous()`        | Low      | **Mitigated**         |
 | [BUG-19](#bug-19) | Transpiled ES5 classes with an instance-field `handle` remain undetectable | Low      | **Open (accepted)**   |
 | [BUG-20](#bug-20) | Duplicate `register()` calls conflict under `@Global()`                    | Low      | **Open (documented)** |
 
-13 of 13 findings at Medium or above are fixed. Four Low findings remain open
-and are described below with the reasoning.
+All 19 findings at Medium or above are fixed. BUG-21 to BUG-26 were found in
+review after the first round of fixes. Four Low findings remain open or
+mitigated and are described below with the reasoning.
 
 ---
 
@@ -512,7 +519,7 @@ best done separately.
 
 ### BUG-18 — A method cannot opt back in under a class-level `@AllowAnonymous()`
 
-**Severity:** Low · **Status:** Open
+**Severity:** Low · **Status:** Mitigated (see BUG-21)
 
 `@AllowAnonymous()` on a controller exempts every route in it, and a method has
 no way to re-require authentication. Resolution uses `getAllAndOverride`, and
@@ -522,6 +529,9 @@ Deliberate for now: the fail-closed reading is that class-level anonymity is an
 explicit, visible choice about a whole controller. Mixing anonymous and
 authenticated routes in one controller is better expressed by splitting the
 controller. Documented in the decorator's JSDoc so it cannot surprise anyone.
+
+The dangerous form of this, a method declaring requirements under an anonymous
+controller, now fails startup (BUG-21), so it can no longer go unnoticed.
 
 ---
 
@@ -558,6 +568,98 @@ Not fixed because detecting it reliably requires module-level state that would
 itself misbehave across tests and hot reloads. `register()` is documented as
 being called once, in the root module — the same contract `ClsModule.forRoot`
 and most `forRoot`-style Nest modules carry.
+
+---
+
+## Follow-up fixes
+
+These were found when reviewing the first round of fixes.
+
+<a id="bug-21"></a>
+
+### BUG-21 — `@AllowAnonymous()` controller silently skips its methods' requirements
+
+**Severity:** High · **Status:** Fixed · **Tests:** `regression: BUG-21`
+
+The guard returned `true` for any anonymous route before reading requirements, so
+`@RequireRoles('ADMIN')` on a method of an `@AllowAnonymous()` controller was
+ignored and the route answered `200` with no credentials.
+
+**Fix:** `AnonymousRouteValidator` scans every controller at startup and refuses
+to boot when an anonymous route also declares `@RequireRoles()`,
+`@RequirePermissions()` or `@CheckPolicies()`. The guard repeats the check at
+request time for routes the scan did not see. A method-level `@AllowAnonymous()`
+inside a protected controller is still allowed: that is a deliberate exemption.
+
+---
+
+<a id="bug-22"></a>
+
+### BUG-22 — The real-HTTP test suite never ran
+
+**Severity:** High · **Status:** Fixed
+
+`test/tenant-scope.e2e-spec.ts` matched neither the root Jest `testRegex`
+(`\.spec\.ts$`) nor `test/jest-e2e.json`, which only looks in the root `test/`
+folder. The only test exercising BUG-01 and BUG-02 over HTTP was skipped by
+`npm test` and therefore by CI.
+
+**Fix:** renamed to `tenant-scope.e2e.spec.ts`, which `npm test` picks up.
+
+---
+
+<a id="bug-23"></a>
+
+### BUG-23 — Request-scoped policies receive `REQUEST === undefined`
+
+**Severity:** Medium · **Status:** Fixed · **Tests:** `regression: BUG-23`
+
+Request-scoped policies were resolved with `moduleRef.resolve(policy, undefined)`,
+which creates a DI context unrelated to the request, so `@Inject(REQUEST)` was
+`undefined`.
+
+**Fix:** the guard resolves them with `ContextIdFactory.getByRequest(request)`
+and registers the request on that context.
+
+---
+
+<a id="bug-24"></a>
+
+### BUG-24 — `TenantContextInterceptor` leaks the handler stream on unsubscribe
+
+**Severity:** Medium · **Status:** Fixed · **Tests:** `regression: BUG-24`
+
+The interceptor subscribed to `next.handle()` without returning the
+subscription, so a client disconnecting from an `@Sse()` route, or an outer
+`timeout()`, never tore down the handler's stream.
+
+**Fix:** the inner subscription is returned as the teardown.
+
+---
+
+<a id="bug-25"></a>
+
+### BUG-25 — Actor `attributes` stayed mutable
+
+**Severity:** Medium · **Status:** Fixed · **Tests:** `regression: BUG-25`
+
+BUG-15 froze the actor, `roles` and `permissions`, but not `attributes`, which is
+the input to ABAC policies.
+
+**Fix:** `attributes` is copied and frozen during validation.
+
+---
+
+<a id="bug-26"></a>
+
+### BUG-26 — Unregistered policy classes were rebuilt on every request
+
+**Severity:** Low · **Status:** Fixed · **Tests:** `regression: BUG-26`
+
+The BUG-07 fallback called `moduleRef.create()` on every request, silently.
+
+**Fix:** the instance is built once, cached on the guard, and a warning is
+logged once suggesting the class be registered.
 
 ---
 
