@@ -1,0 +1,63 @@
+version: 2
+
+updates:
+  # GitHub Actions are pinned to commit SHAs in the workflows. Dependabot is
+  # what keeps those pins current, so this entry is what makes SHA pinning
+  # maintainable rather than a thing that rots.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: 'ci'
+    labels:
+      - dependencies
+      - github-actions
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: 'chore'
+      prefix-development: 'chore'
+      include: scope
+    labels:
+      - dependencies
+    groups:
+      # One pull request per toolchain family, rather than a dozen that each
+      # bump half of a coupled set.
+      nest:
+        patterns:
+          - '@nestjs/*'
+      typescript-tooling:
+        patterns:
+          - 'typescript'
+          - 'typescript-eslint'
+          - '@typescript-eslint/*'
+          - 'ts-jest'
+          - 'ts-node'
+          - 'ts-loader'
+          - 'tsconfig-paths'
+      linting:
+        patterns:
+          - 'eslint'
+          - 'eslint-*'
+          - '@eslint/*'
+          - 'prettier'
+      testing:
+        patterns:
+          - 'jest'
+          - '@types/jest'
+          - 'supertest'
+          - '@types/supertest'
+    ignore:
+      # Peer-dependency ranges are deliberately wide so consumers can choose
+      # their own Nest major. Dependabot should not narrow them.
+      - dependency-name: '@nestjs/common'
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@nestjs/core'
+        update-types: ['version-update:semver-major']

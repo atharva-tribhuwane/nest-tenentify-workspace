@@ -1,0 +1,142 @@
+# Security scanning for an authentication and authorization library.
+#
+# The published package has zero runtime dependencies, so a consumer inherits
+# no transitive risk from it. That makes the code itself the attack surface
+# worth scanning, and the dev-dependency tree worth watching separately since a
+# compromise there would reach the release pipeline.
+name: Security
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  schedule:
+    # Mondays at 06:00 UTC, so newly disclosed advisories surface without
+    # waiting for someone to open a pull request.
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  codeql:
+    name: CodeQL
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3
+        with:
+          languages: javascript-typescript
+          # The extended suite adds the quality and lower-confidence security
+          # queries. On a library this small the extra noise is affordable, and
+          # authorization logic is exactly where a lower-confidence finding is
+          # still worth a human look.
+          queries: security-extended,security-and-quality
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3
+        with:
+          category: /language:javascript-typescript
+
+  dependency-review:
+    name: Dependency review
+    runs-on: ubuntu-latest
+    # Only meaningful on a pull request, where there are two trees to compare.
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Review dependency changes
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          comment-summary-in-pr: on-failure
+          # GPL-family licences would make the MIT package unredistributable for
+          # most consumers.
+          deny-licenses: GPL-2.0, GPL-3.0, AGPL-3.0, LGPL-2.1
+
+  audit:
+    name: npm audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Split deliberately. What a consumer installs is the production tree, and
+      # a high-severity finding there must block. The dev tree is the build and
+      # release pipeline: still worth knowing about, but it cannot reach a
+      # consumer, so it reports without failing the run.
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Audit the full tree including dev dependencies
+        continue-on-error: true
+        run: npm audit --audit-level=moderate
+
+      - name: Confirm the published package has no runtime dependencies
+        run: |
+          node -e "
+            const pkg = require('./libs/nest-tenentify/package.json');
+            const deps = Object.keys(pkg.dependencies ?? {});
+            if (deps.length) {
+              throw new Error(
+                'nest-tenentify is meant to ship with no runtime dependencies, ' +
+                'but package.json now declares: ' + deps.join(', ') +
+                '. Add it as a peerDependency, or update this check deliberately.'
+              );
+            }
+            console.log('No runtime dependencies. Consumers inherit nothing transitively.');
+          "
+
+  scorecard:
+    name: OSSF Scorecard
+    runs-on: ubuntu-latest
+    # Scorecard reads repository-level settings (branch protection, signed
+    # releases) that only exist on the default branch.
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      security-events: write
+      id-token: write
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Run Scorecard
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: scorecard-results.sarif
+          results_format: sarif
+          publish_results: false
+
+      - name: Upload results to code scanning
+        uses: github/codeql-action/upload-sarif@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3
+        with:
+          sarif_file: scorecard-results.sarif

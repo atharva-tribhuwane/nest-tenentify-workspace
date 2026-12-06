@@ -33,22 +33,27 @@ This repo contains the `nest-tenentify` library under `libs/nest-tenentify/`.
 
 ### Minimal JWT strategy (copy/paste)
 
+> **This example does not verify the token signature.** `decodeJwtWithoutVerifying`
+> is a stub. Replace it with real verification (`jose`, `@nestjs/jwt`) before
+> this goes anywhere near production — the library orchestrates strategies, it
+> does not validate credentials for you.
+
 Create a strategy in your app (example: `src/auth/jwt.strategy.ts`).
 
 ```ts
-import { Injectable } from "@nestjs/common";
-import { AuthenticatedActor, IAuthStrategy } from "nest-tenentify";
+import { Injectable } from '@nestjs/common';
+import { AuthenticatedActor, IAuthStrategy } from 'nest-tenentify';
 
 @Injectable()
 export class JwtAuthStrategy implements IAuthStrategy {
-  readonly name = "jwt";
+  readonly name = 'jwt';
 
   async authenticate(request: unknown): Promise<AuthenticatedActor | null> {
     const req = request as { headers?: Record<string, string | undefined> };
     const auth = req.headers?.authorization;
-    if (!auth?.startsWith("Bearer ")) return null;
+    if (!auth?.startsWith('Bearer ')) return null;
 
-    const token = auth.slice("Bearer ".length).trim();
+    const token = auth.slice('Bearer '.length).trim();
     if (!token) return null;
 
     // TODO: verify token using your preferred library (e.g. jose / @nestjs/jwt)
@@ -62,7 +67,7 @@ export class JwtAuthStrategy implements IAuthStrategy {
 
     return {
       id: payload.sub,
-      type: "user",
+      type: 'user',
       tenantId: payload.tenantId,
       roles: payload.roles ?? [],
       permissions: payload.permissions ?? [],
@@ -74,16 +79,16 @@ export class JwtAuthStrategy implements IAuthStrategy {
 function decodeJwtWithoutVerifying(_token: string): unknown {
   // Intentionally left as a stub for copy/paste.
   // Replace this with proper signature verification.
-  return { sub: "user_1", tenantId: "tenant_1" };
+  return { sub: 'user_1', tenantId: 'tenant_1' };
 }
 ```
 
 Then register the module:
 
 ```ts
-import { Module } from "@nestjs/common";
-import { NestTenentifyModule } from "nest-tenentify";
-import { JwtAuthStrategy } from "./auth/jwt.strategy";
+import { Module } from '@nestjs/common';
+import { NestTenentifyModule } from 'nest-tenentify';
+import { JwtAuthStrategy } from './auth/jwt.strategy';
 
 @Module({
   imports: [
@@ -168,26 +173,65 @@ Nest is an MIT-licensed open source project. It can grow thanks to the sponsors 
 
 Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
 
+## Repository layout
 
-## Folder-structure
-nest-tenentify/
-├── src/
-│   ├── constants/          # Injection tokens and error messages
-│   ├── common/             # Shared utilities, exceptions, and types
-│   ├── core/               # The "Engine": Discovery logic and DI helpers
-│   │   ├── discovery/      # Logic to find decorated methods at startup
-│   │   └── factory/        # Dynamic module creation logic
-│   ├── decorators/         # Public-facing API (e.g., @Tenant(), @CheckPermissions())
-│   ├── interfaces/         # Absolute source of truth for Types/Interfaces
-│   ├── modules/            # The actual logic blocks
-│   │   ├── auth/           # RBAC/ABAC and Strategy logic
-│   │   │   ├── guards/
-│   │   │   ├── strategies/ # JWT, API Key, OAuth
-│   │   │   └── services/
-│   │   └── tenant/         # Multi-tenancy logic
-│   │       ├── middleware/
-│   │       └── context/    # AsyncLocalStorage logic for tenant isolation
-│   ├── index.ts            # The "Barrel" file (Public API)
-├── test/                   # Unit and Integration (E2E) tests
-├── README.md               # Professional documentation
-└── package.json            # Library-specific dependencies
+```
+nest-tenentify-workspace/
+├── .github/
+│   ├── ISSUE_TEMPLATE/
+│   ├── workflows/
+│   │   ├── ci.yml                      lint, typecheck, test, build, pack
+│   │   ├── security.yml                CodeQL, dependency review, audit, Scorecard
+│   │   ├── publish.yml                 npm publish with provenance
+│   │   ├── claude.yml                  @claude on issues and pull requests
+│   │   └── claude-code-review.yml      automatic review of library changes
+│   └── dependabot.yml
+├── docs/
+│   └── security/
+│       ├── SECURITY-AUDIT.md           findings register: what is fixed, what is not
+│       └── SUPPLY-CHAIN.md             scanner reports and what can actually be moved
+├── libs/
+│   └── nest-tenentify/                 the published package
+│       ├── src/
+│       │   ├── common/
+│       │   │   ├── exceptions/         typed errors consumers can catch
+│       │   │   └── utils/              actor validation, policy-shape detection
+│       │   ├── constants/              DI tokens and Reflector metadata keys
+│       │   ├── decorators/             the public decorator surface
+│       │   ├── interfaces/             the source of truth for types
+│       │   ├── modules/
+│       │   │   ├── auth/guards/        TenentifyGuard
+│       │   │   └── tenant/
+│       │   │       ├── context/        AsyncLocalStorage-backed TenantContext
+│       │   │       ├── interceptors/   carries the scope into the handler
+│       │   │       └── middleware/     optional per-request store
+│       │   ├── index.ts                the entire public API
+│       │   └── nest-tenentify.module.ts
+│       ├── test/                       shared harness and real-HTTP suites
+│       ├── package.json                the published manifest
+│       └── README.md                   the published docs
+├── scripts/
+│   └── pack-nest-tenentify.mjs         assembles and verifies the tarball
+├── src/                                demo application
+└── test/                               demo application e2e
+```
+
+Unit tests sit beside the file they cover as `*.spec.ts`. Anything needing a
+running server lives in `libs/nest-tenentify/test/`.
+
+## Security
+
+- [Security audit](docs/security/SECURITY-AUDIT.md) — 20 findings against 1.0.0,
+  each reproduced before being fixed, with regression tests tagged by finding id
+- [Supply chain report](docs/security/SUPPLY-CHAIN.md) — Socket.dev and Snyk
+  results, and an honest account of which numbers can be moved
+- [Security policy](SECURITY.md) — how to report a vulnerability privately
+
+Report vulnerabilities through the
+[Security tab](https://github.com/atharva-tribhuwane/nest-tenentify-workspace/security/advisories),
+not a public issue.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Participation is covered by the
+[Code of Conduct](CODE_OF_CONDUCT.md).

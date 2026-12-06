@@ -1,0 +1,117 @@
+# Pull-request gate: everything that must be true before a change can merge.
+#
+# Actions are pinned to commit SHAs rather than tags, because a tag is mutable
+# and a compromised upstream tag would run with this workflow's permissions.
+# Dependabot keeps the pins current (see .github/dependabot.yml).
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+# Superseded runs on the same ref are pointless; cancel them.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Lint, typecheck and test (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 20.11 is the engines floor; 22 and 24 are the current LTS and latest.
+        node: ['20.11', '22', '24']
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Node ${{ matrix.node }}
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      # `npm ci` rather than `npm install`: it installs exactly what the
+      # lockfile pins and fails if the lockfile and manifest disagree.
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npx eslint "{src,libs,test}/**/*.ts"
+
+      - name: Check formatting
+        run: npx prettier --check "src/**/*.ts" "test/**/*.ts" "libs/**/*.ts"
+
+      - name: Typecheck the library
+        run: npx tsc -p libs/nest-tenentify/tsconfig.lib.json --noEmit
+
+      - name: Unit and integration tests
+        run: npm test -- --ci --runInBand
+
+  package:
+    name: Build and verify the publishable package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Builds, assembles the tarball contents and runs the publish-safety
+      # checks in scripts/pack-nest-tenentify.mjs, which refuse to pack if
+      # TypeScript sources, specs, .env files or credentials reached dist/.
+      - name: Build and pack the library
+        run: |
+          npm run build:nest-tenentify
+          npm run pack:nest-tenentify
+
+      - name: Show what would be published
+        working-directory: dist/libs/nest-tenentify
+        run: npm pack --dry-run
+
+      # A consumer's first interaction with the package is importing it. If the
+      # built entry point cannot be required, nothing else matters.
+      - name: Smoke-test the built entry point
+        working-directory: dist/libs/nest-tenentify
+        run: |
+          node -e "
+            const api = require('./index.js');
+            const expected = [
+              'NestTenentifyModule',
+              'TenentifyGuard',
+              'TenantContext',
+              'TenantContextInterceptor',
+              'TenantContextMiddleware',
+              'CurrentActor',
+              'RequireRoles',
+              'RequirePermissions',
+              'CheckPolicies',
+              'AllowAnonymous',
+            ];
+            const missing = expected.filter((name) => !(name in api));
+            if (missing.length) {
+              throw new Error('Public API is missing: ' + missing.join(', '));
+            }
+            console.log('Entry point exports all ' + expected.length + ' public symbols.');
+          "
+
+      - name: Upload the tarball for inspection
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nest-tenentify-package
+          path: dist/libs/nest-tenentify
+          retention-days: 7

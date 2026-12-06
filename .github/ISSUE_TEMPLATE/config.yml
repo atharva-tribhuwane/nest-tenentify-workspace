@@ -1,0 +1,10 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/atharva-tribhuwane/nest-tenentify-workspace/security/advisories/new
+    about: >
+      Authorization bypasses and tenant isolation failures go here, privately,
+      not in a public issue.
+  - name: NestJS documentation
+    url: https://docs.nestjs.com
+    about: Questions about guards, interceptors and middleware in general.
