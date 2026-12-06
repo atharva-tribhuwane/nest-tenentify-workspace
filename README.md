@@ -32,7 +32,7 @@ nest-tenentify-workspace/
 ├── src/, test/                     demo application
 ├── scripts/pack-nest-tenentify.mjs prepares and checks the package before publishing
 ├── docs/security/                  security audit and supply-chain report
-└── .github/                        CI, security scans, release and review workflows
+└── .github/                        CI, security scan and release workflows
 ```
 
 ## Development
@@ -81,15 +81,11 @@ Running it manually performs a dry run unless you untick the option.
 
 ## Continuous integration
 
-| Workflow                 | Runs on                  | Purpose                                                                                      |
-| ------------------------ | ------------------------ | -------------------------------------------------------------------------------------------- |
-| `ci.yml`                 | pushes and pull requests | Lint, format, type-check and test on Node 20.11, 22 and 24; build and smoke-test the package |
-| `security.yml`           | pushes, PRs, weekly      | CodeQL, dependency review, `npm audit`, OSSF Scorecard                                       |
-| `publish.yml`            | releases, manual         | Publish to npm                                                                               |
-| `claude.yml`             | `@claude` mentions       | Claude Code on issues and pull requests                                                      |
-| `claude-code-review.yml` | PRs from this repository | Automated review of code changes                                                             |
-
-The Claude workflows need an `ANTHROPIC_API_KEY` secret.
+| Workflow       | Runs on                  | Purpose                                                                                      |
+| -------------- | ------------------------ | -------------------------------------------------------------------------------------------- |
+| `ci.yml`       | pushes and pull requests | Lint, format, type-check and test on Node 20.11, 22 and 24; build and smoke-test the package |
+| `security.yml` | pushes, PRs, weekly      | CodeQL, dependency review, `npm audit`, OSSF Scorecard                                       |
+| `publish.yml`  | releases, manual         | Publish to npm                                                                               |
 
 ## Security
 
