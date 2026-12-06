@@ -1,5 +1,12 @@
 import { CallHandler, ExecutionContext } from '@nestjs/common';
-import { firstValueFrom, of } from 'rxjs';
+import {
+  Observable,
+  firstValueFrom,
+  lastValueFrom,
+  map,
+  of,
+  timer,
+} from 'rxjs';
 import { TenantContext } from '../context/tenant-context.service';
 import { TenantContextInterceptor } from './tenant-context.interceptor';
 
@@ -93,6 +100,40 @@ describe('TenantContextInterceptor', () => {
         ),
       ),
     ).rejects.toThrow('handler blew up');
+  });
+
+  it('tears down the handler stream when the caller unsubscribes (regression: BUG-24)', () => {
+    let tornDown = false;
+    const stream: CallHandler = {
+      handle: () =>
+        new Observable(() => () => {
+          tornDown = true;
+        }),
+    };
+
+    interceptor
+      .intercept(httpContext({ actor: { tenantId: 'x' } }), stream)
+      .subscribe()
+      .unsubscribe();
+
+    expect(tornDown).toBe(true);
+  });
+
+  it('keeps the tenant in scope for values emitted after an async hop', async () => {
+    const seen: unknown[] = [];
+    const delayed: CallHandler = {
+      handle: () =>
+        timer(5).pipe(map(() => seen.push(tenantContext.getTenantId()))),
+    };
+
+    await lastValueFrom(
+      interceptor.intercept(
+        httpContext({ actor: { tenantId: 'tenant_a' } }),
+        delayed,
+      ),
+    );
+
+    expect(seen).toEqual(['tenant_a']);
   });
 
   it('leaves no tenant in scope after the request completes', async () => {

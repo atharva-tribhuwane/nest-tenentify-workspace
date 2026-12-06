@@ -45,14 +45,12 @@ export class TenantContextInterceptor implements NestInterceptor {
     // this interceptor safe to bind globally.
     if (!isUsableTenantId(tenantId)) return next.handle();
 
-    return new Observable((subscriber) => {
-      this.tenantContext.run(tenantId, () => {
-        next.handle().subscribe({
-          next: (value) => subscriber.next(value),
-          error: (error) => subscriber.error(error),
-          complete: () => subscriber.complete(),
-        });
-      });
-    });
+    // Returning the inner subscription lets unsubscribe (client disconnect,
+    // timeout) tear down the handler's stream instead of leaking it.
+    return new Observable((subscriber) =>
+      this.tenantContext.run(tenantId, () =>
+        next.handle().subscribe(subscriber),
+      ),
+    );
   }
 }

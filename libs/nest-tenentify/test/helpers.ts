@@ -43,6 +43,8 @@ export interface GuardRunOptions {
   strategy?: IAuthStrategy;
   strategies?: IAuthStrategy[];
   providers?: unknown[];
+  /** Calls `canActivate` this many times on the same guard; the last result wins. */
+  repeat?: number;
 }
 
 export interface GuardRunResult {
@@ -122,10 +124,13 @@ export async function runGuard(
 
   let allowed: boolean | undefined;
   let error: Error | undefined;
-  try {
-    allowed = await guard.canActivate(context);
-  } catch (caught) {
-    error = caught as Error;
+  for (let call = 0; call < (options.repeat ?? 1); call++) {
+    try {
+      allowed = await guard.canActivate(context);
+      error = undefined;
+    } catch (caught) {
+      error = caught as Error;
+    }
   }
 
   await app.close();

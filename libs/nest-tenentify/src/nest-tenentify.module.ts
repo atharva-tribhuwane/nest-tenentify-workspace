@@ -1,5 +1,5 @@
 import { DynamicModule, Global, Module, Provider, Type } from '@nestjs/common';
-import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
+import { APP_GUARD, APP_INTERCEPTOR, DiscoveryModule } from '@nestjs/core';
 import {
   AUTH_OPTIONS,
   STRATEGY_REGISTRY,
@@ -8,6 +8,7 @@ import { TenentifyConfigurationError } from './common/exceptions/tenentify.excep
 import { IAuthStrategy } from './interfaces/auth.interface';
 import { TenentifyModuleOptions } from './interfaces/tenentify-module-options.interface';
 import { TenentifyGuard } from './modules/auth/guards/tenentify.guard';
+import { AnonymousRouteValidator } from './modules/auth/validators/anonymous-route.validator';
 import { TenantContext } from './modules/tenant/context/tenant-context.service';
 import { TenantContextInterceptor } from './modules/tenant/interceptors/tenant-context.interceptor';
 import { TenantContextMiddleware } from './modules/tenant/middleware/tenant-context.middleware';
@@ -82,6 +83,7 @@ export class NestTenentifyModule {
       TenantContext,
       TenantContextMiddleware,
       TenantContextInterceptor,
+      AnonymousRouteValidator,
 
       // Always registered under its own token, even when bound globally. Binding
       // only via `{ provide: APP_GUARD, useClass: TenentifyGuard }` left the
@@ -121,6 +123,8 @@ export class NestTenentifyModule {
 
     return {
       module: NestTenentifyModule,
+      // DiscoveryModule lets AnonymousRouteValidator scan controllers at startup.
+      imports: [DiscoveryModule],
       providers,
       exports: [
         TenantContext,

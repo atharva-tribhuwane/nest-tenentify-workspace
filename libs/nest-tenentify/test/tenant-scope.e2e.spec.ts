@@ -99,6 +99,8 @@ function buildApp(withMiddleware: boolean) {
   return withMiddleware ? WithMiddleware : WithoutMiddleware;
 }
 
+// BUG-22: this suite was named *.e2e-spec.ts, which no Jest config matched,
+// so it never ran in `npm test` or CI.
 describe.each([
   ['with TenantContextMiddleware', true],
   ['without TenantContextMiddleware', false],
